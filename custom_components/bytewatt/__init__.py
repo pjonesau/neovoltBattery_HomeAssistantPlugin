@@ -15,10 +15,12 @@ from homeassistant.const import CONF_SCAN_INTERVAL
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 import homeassistant.helpers.config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import issue_registry as ir
 
 from .bytewatt_client import ByteWattClient
 from .coordinator import ByteWattDataUpdateCoordinator
+from .inverters import inverter_device_prefix, inverter_statuses
 from .settings_manager import SettingsManager, SettingsValidationError
 from .const import (
     DOMAIN,
@@ -76,7 +78,7 @@ _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-PLATFORMS = ["sensor", "number", "time", "switch", "button"]
+PLATFORMS = ["sensor", "binary_sensor", "number", "time", "switch", "button"]
 
 # Services are domain-level; registered once via hass.services.has_service() guard.
 
@@ -156,6 +158,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.services.has_service(DOMAIN, SERVICE_FORCE_RECONNECT):
         _register_services(hass)
 
+    # The inverter devices name this one as via_device, so it must exist first.
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.entry_id)},
+        name=f"Byte-Watt Battery ({entry.data.get(CONF_USERNAME, 'Unknown')})",
+        manufacturer="Byte-Watt",
+        model="Battery Monitor",
+    )
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     # Reload the entry whenever the user changes options (currently just
@@ -164,6 +174,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
     return True
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting an inverter device only once the account no longer lists it."""
+    coordinator = (hass.data.get(DOMAIN, {}).get(entry.entry_id) or {}).get("coordinator")
+    listed = inverter_statuses(coordinator)
+    prefix = inverter_device_prefix(entry.entry_id)
+    return any(
+        domain == DOMAIN and ident.startswith(prefix) and ident[len(prefix):] not in listed
+        for domain, ident in device_entry.identifiers
+    )
 
 
 def _stop_heartbeat_factory(coordinator):

@@ -2,7 +2,7 @@
 import logging
 import asyncio
 import aiohttp
-from typing import Dict, Any, Optional
+from typing import Any, Dict, List, Optional
 from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant
@@ -10,7 +10,8 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 from .neovolt_auth import EncryptionError, encrypt_password
-from ..const import HOST_PV_INPUTS, HOST_SOC_MAX_AGE, PV_INPUT_SENSORS
+from ..const import HOST_PV_INPUTS, HOST_SOC_MAX_AGE, INVERTER_STATUS, PV_INPUT_SENSORS
+from ..inverter_status import parse_bms_versions, parse_status_rows
 from ..stacks import (
     ROLE_FOLLOWER,
     ROLE_HOST,
@@ -37,6 +38,12 @@ STACK_SOC_POLL_INTERVAL = timedelta(minutes=5)
 # the server is misbehaving and we should fail loudly instead of recursing
 # forever and exhausting the stack.
 MAX_RELOGIN_RETRIES = 1
+
+# Per-inverter status (essSystemData/getSystemPage) changes far less often than
+# power; BMS firmware (home/getSystemPage) changes only on an update.
+INVERTER_STATUS_POLL_INTERVAL = timedelta(minutes=5)
+BMS_VERSION_POLL_INTERVAL = timedelta(hours=24)
+SYSTEM_PAGE_SIZE = 50
 
 
 class ByteWattAPIError(Exception):
@@ -140,6 +147,10 @@ class NeovoltClient:
         # (fetched_at, inverter list) from getCustomMenuEssList — roles and
         # capacities change rarely, so this is reused for an hour at a time.
         self._inverter_list_cache: Optional[tuple[datetime, list]] = None
+        # (fetched_at, sysSn -> status/firmware) from the system pages; a failed
+        # read keeps the last good copy, whose own "checked" time ages out.
+        self._inverter_status_cache: Optional[tuple[datetime, Dict[str, Dict[str, Any]]]] = None
+        self._bms_versions_cache: Optional[tuple[datetime, Dict[str, str]]] = None
 
     async def async_login(self) -> bool:
         """Login to the Neovolt API using encrypted password."""
@@ -359,6 +370,10 @@ class NeovoltClient:
                 stacks = await self._async_build_stack_data(headers)
                 if stacks:
                     battery_data["stacks"] = stacks
+
+            inverters = await self.async_get_inverter_status()
+            if inverters:
+                battery_data[INVERTER_STATUS] = inverters
 
             # Now get the energy statistics
             stats_url = f"{self.base_url}/api/report/energy/getEnergyStatistics"
@@ -819,6 +834,62 @@ class NeovoltClient:
                 "power_w": power,
             }
         return stacks
+
+    async def _async_get_system_rows(self, path: str) -> Optional[List[Dict[str, Any]]]:
+        """Return the rows of one ``api/stable/<path>`` system page, or None.
+
+        Re-logs in once on session expiry (code 6069). Best effort: any
+        failure is None, never an exception.
+        """
+        endpoint = f"api/stable/{path}?pageIndex=1&pageSize={SYSTEM_PAGE_SIZE}"
+        response = await self._async_get(endpoint)
+        if response and response.get("code") == 6069 and await self.async_login():
+            response = await self._async_get(endpoint)
+        if not response or response.get("code") != 200:
+            _LOGGER.debug("%s failed: code %s", path, response and response.get("code"))
+            return None
+        data = response.get("data")
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            _LOGGER.debug("%s returned no rows list", path)
+            return None
+        return [row for row in rows if isinstance(row, dict)]
+
+    async def async_get_inverter_status(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """Return sysSn -> cloud status, last upload and firmware for every inverter.
+
+        Read at most every INVERTER_STATUS_POLL_INTERVAL. Each inverter's
+        ``checked`` is when its status was last read successfully, so a
+        failed read keeps the previous copy and entities can tell its age.
+        """
+        now = dt_util.utcnow()
+        cached = self._inverter_status_cache
+        if cached is not None and now - cached[0] < INVERTER_STATUS_POLL_INTERVAL:
+            return cached[1]
+
+        rows = await self._async_get_system_rows("essSystemData/getSystemPage")
+        if rows is None:
+            return cached[1] if cached is not None else None
+
+        inverters = parse_status_rows(rows)
+        bms_versions = await self._async_get_bms_versions(now)
+        for sys_sn, inverter in inverters.items():
+            inverter["bms_version"] = bms_versions.get(sys_sn)
+            inverter["checked"] = now
+        self._inverter_status_cache = (now, inverters)
+        return inverters
+
+    async def _async_get_bms_versions(self, now: datetime) -> Dict[str, str]:
+        """Return sysSn -> BMS firmware, read at most every BMS_VERSION_POLL_INTERVAL."""
+        cached = self._bms_versions_cache
+        if cached is not None and now - cached[0] < BMS_VERSION_POLL_INTERVAL:
+            return cached[1]
+        rows = await self._async_get_system_rows("home/getSystemPage")
+        if rows is None:
+            return cached[1] if cached is not None else {}
+        versions = parse_bms_versions(rows)
+        self._bms_versions_cache = (now, versions)
+        return versions
 
     def _get_auth_headers(self) -> Dict[str, str]:
         """Get the authentication headers."""

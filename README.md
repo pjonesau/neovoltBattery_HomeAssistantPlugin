@@ -34,6 +34,27 @@ stack. Each inverter gets three sensors:
 
 Stack capacities come from the portal's inverter list.
 
+### Inverter Status and Problem sensors (new)
+
+Each inverter gets its own device (**Byte-Watt Host Inverter**, **Byte-Watt
+Follower Inverter `<serial>`**), with its model, serial number and firmware (EMS,
+BMS, inverter) on the device page. Each device has two diagnostic entities:
+
+- **Status**: the portal's status for that inverter, shown as the portal words
+  it ("Normal" when healthy). Its attributes include the role, firmware versions
+  and the time the inverter last reported to the portal.
+- **Problem**: on when the status is anything but "Normal", or when the inverter
+  hasn't reported to the portal for 15 minutes. The `reasons` attribute says which.
+
+The status is read every 5 minutes and the BMS firmware once a day, one request
+each. If the status can't be read for 30 minutes, both entities show as
+unavailable. New inverters appear on their own. A device for an inverter that has
+left the account can be deleted from its device page.
+
+Based on upstream pull request #38, without its per-inverter battery and power
+readings: on a parallel system the follower reports 0% and 0 W, and the host
+reports the whole bank, which the per-stack sensors above already handle.
+
 ### PV1 / PV2 Power sensors (new)
 
 These show the solar power on each input of the host inverter (`ppv1`, `ppv2`).
@@ -72,5 +93,5 @@ portal has been unreachable for 30 minutes, and dismisses it on recovery.
 ### Tests and developer docs
 
 The fork adds tests for the settings API, the settings manager, per-stack data,
-the PV inputs and the bank SOC. `RECOVERY_SYSTEM.md` describes the current
-recovery behaviour.
+the PV inputs, the bank SOC and the inverter status. `RECOVERY_SYSTEM.md`
+describes the current recovery behaviour.

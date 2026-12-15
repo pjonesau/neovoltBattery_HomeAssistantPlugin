@@ -65,6 +65,10 @@ SENSOR_PV2 = "pv2_power"
 # Battery data key holding the Host's own per-input readings for this poll.
 HOST_PV_INPUTS = "host_pv_inputs"
 
+# Battery data key holding sysSn -> cloud status, last upload and firmware
+# for every inverter on the account (see inverter_status.py).
+INVERTER_STATUS = "inverter_status"
+
 # (Host getLastPowerData field, sensor type, name). ppv3/ppv4 also exist but
 # read 0 on current hardware; a new row here is all a further input needs.
 PV_INPUT_SENSORS = (

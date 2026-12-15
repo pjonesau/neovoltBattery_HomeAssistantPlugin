@@ -45,6 +45,8 @@ from .const import (
     SENSOR_CO2_REDUCTION,
     SENSOR_TOTAL_BATTERY_DISCHARGE,
 )
+from .inverter_status import STATUS_NORMAL
+from .inverters import ByteWattInverterEntity, async_add_inverter_entities
 from .stacks import ROLE_HOST, derive_stack_state
 
 _LOGGER = logging.getLogger(__name__)
@@ -352,6 +354,11 @@ async def async_setup_entry(
 
     async_add_entities(
         soc_sensors + grid_sensors + daily_stats_sensors + stack_sensors + pv_input_sensors
+    )
+
+    async_add_inverter_entities(
+        coordinator, entry, async_add_entities,
+        lambda sys_sn: [ByteWattInverterStatusSensor(coordinator, entry, sys_sn, "status")],
     )
 
 
@@ -799,3 +806,40 @@ class ByteWattStackStateSensor(_ByteWattStackSensorBase):
     @property
     def extra_state_attributes(self) -> Dict[str, Any]:
         return {"sysSn": self._sys_sn}
+
+
+class ByteWattInverterStatusSensor(ByteWattInverterEntity, SensorEntity):
+    """The portal's status string for one inverter ("Normal" when healthy).
+
+    Shown as the raw string, not an enum: "Normal" is the only value seen,
+    and an unfamiliar one should be visible rather than mapped to unknown.
+    """
+
+    _attr_name = "Status"
+
+    @property
+    def native_value(self) -> Optional[str]:
+        return self.inverter.get("status")
+
+    @property
+    def icon(self) -> str:
+        status = self.inverter.get("status")
+        if status is not None and status.lower() == STATUS_NORMAL:
+            return "mdi:check-circle-outline"
+        return "mdi:alert-circle-outline"
+
+    @property
+    def extra_state_attributes(self) -> Dict[str, Any]:
+        inverter = self.inverter
+        last_upload = inverter.get("last_upload")
+        checked = inverter.get("checked")
+        return {
+            "sysSn": self._sys_sn,
+            "role": inverter.get("role"),
+            "model": inverter.get("model"),
+            "ems_version": inverter.get("ems_version"),
+            "bms_version": inverter.get("bms_version"),
+            "inverter_version": inverter.get("inverter_version"),
+            "last_upload": last_upload.isoformat() if last_upload else None,
+            "status_checked": checked.isoformat() if checked else None,
+        }
